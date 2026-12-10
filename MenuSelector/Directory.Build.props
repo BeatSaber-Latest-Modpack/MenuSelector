@@ -7,7 +7,7 @@
     <PluginId>MenuSelector</PluginId>
     <PluginName>MenuSelector</PluginName>
     <Authors>qqrz997</Authors>
-    <Version>1.0.1</Version>
+    <Version>1.0.0+modpack.1</Version>
     <GameVersion>1.47.0</GameVersion>
     <Description>Adds the option to switch between the different built-in menu environments.</Description>
     <!--<PluginIcon></PluginIcon>-->
