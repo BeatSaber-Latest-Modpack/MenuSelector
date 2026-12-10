@@ -1,10 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
-using IPA.Config;
 using MenuSelector.Utilities;
 using SiraUtil.Affinity;
 using SiraUtil.Logging;
-using UnityEngine.PlayerLoop;
+using UnityEngine;
 using Zenject;
 using static MenuEnvironmentManager;
 using static MenuEnvironmentManager.MenuEnvironmentType;
@@ -16,7 +15,6 @@ internal class MenuObjectManager : IInitializable, IAffinity
     private readonly MenuEnvironmentManager menuEnvironmentManager;
     private readonly PluginConfig pluginConfig;
     private readonly SiraLog log;
-    private readonly Dictionary<MenuEnvironmentType, string> vanillaMenuNames;
 
     public MenuObjectManager(
         MenuEnvironmentManager menuEnvironmentManager,
@@ -25,81 +23,141 @@ internal class MenuObjectManager : IInitializable, IAffinity
         this.menuEnvironmentManager = menuEnvironmentManager;
         this.pluginConfig = pluginConfig;
         this.log = log;
-
-        vanillaMenuNames = MenuEnvironmentObjects.ToDictionary(x => x.menuEnvironmentType, x => x.wrapper.name);
     }
-    
-    // If the mod is enabled, prevent the MenuEnvironmentManager from setting the default environment after we do
-    [AffinityPrefix]
-    [AffinityPatch(typeof(MenuEnvironmentManager), nameof(MenuEnvironmentManager.Start))]
-    public bool StartPrefix() => !pluginConfig.Enabled;
-    
+
     public IEnumerable<MenuEnvironmentObjects> MenuEnvironmentObjects => menuEnvironmentManager._data;
-    public IEnumerable<string> MenuEnvironmentNames => menuEnvironmentManager._data.Select(x => x.wrapper.name);
+    public IEnumerable<string> MenuEnvironmentNames => MenuEnvironmentObjects.Select(x => x.wrapper.name);
+
+    // The game calls ShowEnvironmentType(Default) on menu start and when leaving the multiplayer lobby,
+    // and ShowEnvironmentType(Lobby) when entering it. Instead of re-tagging the vanilla environment objects
+    // (which can't express "the same environment for both types"), we choose which wrapper to show here.
+    [AffinityPrefix]
+    [AffinityPatch(typeof(MenuEnvironmentManager), nameof(MenuEnvironmentManager.ShowEnvironmentType))]
+    public bool ShowEnvironmentTypePrefix(MenuEnvironmentType menuEnvironmentType)
+    {
+        if (!pluginConfig.Enabled)
+        {
+            return true;
+        }
+
+        ShowEnvironmentForType(menuEnvironmentType);
+        return false;
+    }
+
+    // Each other player's spot in the lobby gets a dark floor platform with laser strips. They're designed
+    // for the lobby environment and look out of place elsewhere, so hide them when a non-lobby environment is
+    // used for the lobby. Places are pooled and reused, so they're explicitly re-enabled otherwise.
+    [AffinityPostfix]
+    [AffinityPatch(typeof(MultiplayerLobbyAvatarPlaceManager), nameof(MultiplayerLobbyAvatarPlaceManager.Activate))]
+    public void AvatarPlaceManagerActivatePostfix(MultiplayerLobbyAvatarPlaceManager __instance)
+    {
+        avatarPlaceManager = __instance;
+        UpdateAvatarPlaceVisibility();
+    }
+
+    private MultiplayerLobbyAvatarPlaceManager? avatarPlaceManager;
+
+    private bool ShouldHideAvatarPlaces =>
+        pluginConfig.Enabled && pluginConfig.LobbyEnvironment != GetVanillaEnvironment(Lobby)?.wrapper.name;
+
+    private void UpdateAvatarPlaceVisibility()
+    {
+        if (avatarPlaceManager == null || avatarPlaceManager._allPlaces == null)
+        {
+            return;
+        }
+
+        var visible = !ShouldHideAvatarPlaces;
+        foreach (var place in avatarPlaceManager._allPlaces)
+        {
+            if (place == null)
+            {
+                continue;
+            }
+
+            foreach (var renderer in place.GetComponentsInChildren<Renderer>(true))
+            {
+                renderer.enabled = visible;
+            }
+        }
+    }
 
     public void Initialize()
     {
         if (!MenuEnvironmentNames.Contains(pluginConfig.DefaultEnvironment))
         {
-            pluginConfig.DefaultEnvironment = vanillaMenuNames[Default];
+            pluginConfig.DefaultEnvironment = GetVanillaEnvironment(Default)?.wrapper.name ?? string.Empty;
         }
 
         if (!MenuEnvironmentNames.Contains(pluginConfig.LobbyEnvironment))
         {
-            pluginConfig.LobbyEnvironment = vanillaMenuNames[Lobby];
+            pluginConfig.LobbyEnvironment = GetVanillaEnvironment(Lobby)?.wrapper.name ?? string.Empty;
         }
-        
-        if (menuEnvironmentManager._prevMenuEnvironmentType == None)
-        {
-            menuEnvironmentManager._prevMenuEnvironmentType = Default;
-        }
-        
+
         Refresh();
     }
 
+    /// <summary>
+    /// Re-applies the environment for whichever type is currently being shown, e.g. after a setting change.
+    /// </summary>
     public void Refresh()
     {
-        var (defaultEnvName, lobbyEnvName) = pluginConfig.Enabled
-            ? (pluginConfig.DefaultEnvironment, pluginConfig.LobbyEnvironment)
-            : (vanillaMenuNames[Default], vanillaMenuNames[Lobby]);
+        UpdateAvatarPlaceVisibility();
 
-        SetTypeEnvironment(defaultEnvName, Default);
-        SetTypeEnvironment(lobbyEnvName, Lobby);
-    }
-
-    private void SetTypeEnvironment(string environmentName, MenuEnvironmentType type)
-    {
-        var environment = MenuEnvironmentObjects.FirstOrDefault(x => x.wrapper.name == environmentName);
-        if (environment == null)
+        var currentType = menuEnvironmentManager._prevMenuEnvironmentType;
+        if (currentType == None)
         {
+            // Start hasn't run yet; it will call ShowEnvironmentType itself.
             return;
         }
-        
-        var previousEnvironment = MenuEnvironmentObjects.FirstOrDefault(x => x.menuEnvironmentType == type);
-        if (previousEnvironment != null)
-        {
-            previousEnvironment._menuEnvironmentType = None;
-        }
-        
-        environment._menuEnvironmentType = type;
 
-        UpdateEnvironmentForType(type);
+        if (pluginConfig.Enabled)
+        {
+            ShowEnvironmentForType(currentType);
+        }
+        else
+        {
+            ShowEnvironment(GetVanillaEnvironment(currentType), currentType);
+        }
     }
 
-    private void UpdateEnvironmentForType(MenuEnvironmentType type)
+    private void ShowEnvironmentForType(MenuEnvironmentType type)
     {
-        if (menuEnvironmentManager._prevMenuEnvironmentType != type)
+        var configuredName = type switch
         {
-            return;
-        }
-        
+            Default => pluginConfig.DefaultEnvironment,
+            Lobby => pluginConfig.LobbyEnvironment,
+            _ => null
+        };
+
+        var environment = MenuEnvironmentObjects.FirstOrDefault(x => x.wrapper.name == configuredName)
+                          ?? GetVanillaEnvironment(type);
+
+        ShowEnvironment(environment, type);
+    }
+
+    private void ShowEnvironment(MenuEnvironmentObjects? environment, MenuEnvironmentType type)
+    {
         foreach (var environmentObjects in MenuEnvironmentObjects)
         {
-            environmentObjects.wrapper.SetActive(false);
+            if (environmentObjects.wrapper != null && environmentObjects != environment)
+            {
+                environmentObjects.wrapper.SetActive(false);
+            }
         }
 
-        MenuEnvironmentObjects
-            .FirstOrDefault(x => x.menuEnvironmentType == type)?
-            .wrapper.SetActive(true);
+        if (environment?.wrapper != null)
+        {
+            environment.wrapper.SetActive(true);
+        }
+        else if (type != None)
+        {
+            log.Warn($"No menu environment found for {type}");
+        }
+
+        menuEnvironmentManager._prevMenuEnvironmentType = type;
     }
+
+    private MenuEnvironmentObjects? GetVanillaEnvironment(MenuEnvironmentType type) =>
+        MenuEnvironmentObjects.FirstOrDefault(x => x.menuEnvironmentType == type);
 }
