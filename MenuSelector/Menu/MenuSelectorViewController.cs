@@ -41,6 +41,10 @@ internal class MenuSelectorViewController : BSMLAutomaticViewController
     public string LobbyEnvironment
     {
         get => pluginConfig.LobbyEnvironment;
-        set => pluginConfig.LobbyEnvironment = value;
+        set
+        {
+            pluginConfig.LobbyEnvironment = value;
+            menuObjectManager.Refresh();
+        }
     }
 }

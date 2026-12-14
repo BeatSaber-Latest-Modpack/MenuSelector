@@ -16,7 +16,6 @@ internal class MenuObjectManager : IInitializable, IAffinity
     private readonly MenuEnvironmentManager menuEnvironmentManager;
     private readonly PluginConfig pluginConfig;
     private readonly SiraLog log;
-    private readonly Dictionary<MenuEnvironmentType, string> vanillaMenuNames;
 
     public MenuObjectManager(
         MenuEnvironmentManager menuEnvironmentManager,
@@ -25,15 +24,21 @@ internal class MenuObjectManager : IInitializable, IAffinity
         this.menuEnvironmentManager = menuEnvironmentManager;
         this.pluginConfig = pluginConfig;
         this.log = log;
-
-        vanillaMenuNames = MenuEnvironmentObjects.ToDictionary(x => x.menuEnvironmentType, x => x.wrapper.name);
     }
-    
-    // If the mod is enabled, prevent the MenuEnvironmentManager from setting the default environment after we do
+
     [AffinityPrefix]
-    [AffinityPatch(typeof(MenuEnvironmentManager), nameof(MenuEnvironmentManager.Start))]
-    public bool StartPrefix() => !pluginConfig.Enabled;
-    
+    [AffinityPatch(typeof(MenuEnvironmentManager), nameof(MenuEnvironmentManager.ShowEnvironmentType))]
+    public bool ShowEnvironmentTypePrefix(MenuEnvironmentType menuEnvironmentType)
+    {
+        if (!pluginConfig.Enabled)
+        {
+            return true;
+        }
+
+        ShowEnvironmentForType(menuEnvironmentType);
+        return false;
+    }
+
     public IEnumerable<MenuEnvironmentObjects> MenuEnvironmentObjects => menuEnvironmentManager._data;
     public IEnumerable<string> MenuEnvironmentNames => menuEnvironmentManager._data.Select(x => x.wrapper.name);
 
@@ -41,65 +46,72 @@ internal class MenuObjectManager : IInitializable, IAffinity
     {
         if (!MenuEnvironmentNames.Contains(pluginConfig.DefaultEnvironment))
         {
-            pluginConfig.DefaultEnvironment = vanillaMenuNames[Default];
+            pluginConfig.DefaultEnvironment = GetVanillaEnvironment(Default)?.wrapper.name ?? string.Empty;
         }
 
         if (!MenuEnvironmentNames.Contains(pluginConfig.LobbyEnvironment))
         {
-            pluginConfig.LobbyEnvironment = vanillaMenuNames[Lobby];
+            pluginConfig.LobbyEnvironment = GetVanillaEnvironment(Lobby)?.wrapper.name ?? string.Empty;
         }
-        
-        if (menuEnvironmentManager._prevMenuEnvironmentType == None)
-        {
-            menuEnvironmentManager._prevMenuEnvironmentType = Default;
-        }
-        
+
         Refresh();
     }
 
     public void Refresh()
     {
-        var (defaultEnvName, lobbyEnvName) = pluginConfig.Enabled
-            ? (pluginConfig.DefaultEnvironment, pluginConfig.LobbyEnvironment)
-            : (vanillaMenuNames[Default], vanillaMenuNames[Lobby]);
-
-        SetTypeEnvironment(defaultEnvName, Default);
-        SetTypeEnvironment(lobbyEnvName, Lobby);
-    }
-
-    private void SetTypeEnvironment(string environmentName, MenuEnvironmentType type)
-    {
-        var environment = MenuEnvironmentObjects.FirstOrDefault(x => x.wrapper.name == environmentName);
-        if (environment == null)
+        var currentType = menuEnvironmentManager._prevMenuEnvironmentType;
+        if (currentType == None)
         {
             return;
         }
-        
-        var previousEnvironment = MenuEnvironmentObjects.FirstOrDefault(x => x.menuEnvironmentType == type);
-        if (previousEnvironment != null)
-        {
-            previousEnvironment._menuEnvironmentType = None;
-        }
-        
-        environment._menuEnvironmentType = type;
 
-        UpdateEnvironmentForType(type);
+        if (pluginConfig.Enabled)
+        {
+            ShowEnvironmentForType(currentType);
+        }
+        else
+        {
+            ShowEnvironment(GetVanillaEnvironment(currentType), currentType);
+        }
     }
 
-    private void UpdateEnvironmentForType(MenuEnvironmentType type)
+    private void ShowEnvironmentForType(MenuEnvironmentType type)
     {
-        if (menuEnvironmentManager._prevMenuEnvironmentType != type)
+        var configuredName = type switch
         {
-            return;
-        }
-        
+            Default => pluginConfig.DefaultEnvironment,
+            Lobby => pluginConfig.LobbyEnvironment,
+            _ => null
+        };
+
+        var environment = MenuEnvironmentObjects.FirstOrDefault(x => x.wrapper.name == configuredName)
+                          ?? GetVanillaEnvironment(type);
+
+        ShowEnvironment(environment, type);
+    }
+
+    private void ShowEnvironment(MenuEnvironmentObjects? environment, MenuEnvironmentType type)
+    {
         foreach (var environmentObjects in MenuEnvironmentObjects)
         {
-            environmentObjects.wrapper.SetActive(false);
+            if (environmentObjects.wrapper != null && environmentObjects != environment)
+            {
+                environmentObjects.wrapper.SetActive(false);
+            }
         }
 
-        MenuEnvironmentObjects
-            .FirstOrDefault(x => x.menuEnvironmentType == type)?
-            .wrapper.SetActive(true);
+        if (environment?.wrapper != null)
+        {
+            environment.wrapper.SetActive(true);
+        }
+        else if (type != None)
+        {
+            log.Warn($"No menu environment found for {type}");
+        }
+
+        menuEnvironmentManager._prevMenuEnvironmentType = type;
     }
+
+    private MenuEnvironmentObjects? GetVanillaEnvironment(MenuEnvironmentType type) =>
+        MenuEnvironmentObjects.FirstOrDefault(x => x.menuEnvironmentType == type);
 }
