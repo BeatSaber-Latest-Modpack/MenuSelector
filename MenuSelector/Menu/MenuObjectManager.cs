@@ -51,6 +51,7 @@ internal class MenuObjectManager : IInitializable, IAffinity
         UpdateAvatarPlaceVisibility();
     }
 
+    private readonly HashSet<Renderer> hiddenRenderers = [];
     private MultiplayerLobbyAvatarPlaceManager? avatarPlaceManager;
 
     private bool ShouldHideAvatarPlaces =>
@@ -58,12 +59,25 @@ internal class MenuObjectManager : IInitializable, IAffinity
 
     private void UpdateAvatarPlaceVisibility()
     {
+        if (!ShouldHideAvatarPlaces)
+        {
+            foreach (var renderer in hiddenRenderers)
+            {
+                if (renderer != null)
+                {
+                    renderer.enabled = true;
+                }
+            }
+
+            hiddenRenderers.Clear();
+            return;
+        }
+
         if (avatarPlaceManager == null || avatarPlaceManager._allPlaces == null)
         {
             return;
         }
 
-        var visible = !ShouldHideAvatarPlaces;
         foreach (var place in avatarPlaceManager._allPlaces)
         {
             if (place == null)
@@ -73,7 +87,11 @@ internal class MenuObjectManager : IInitializable, IAffinity
 
             foreach (var renderer in place.GetComponentsInChildren<Renderer>(true))
             {
-                renderer.enabled = visible;
+                if (renderer.enabled)
+                {
+                    renderer.enabled = false;
+                    hiddenRenderers.Add(renderer);
+                }
             }
         }
     }
