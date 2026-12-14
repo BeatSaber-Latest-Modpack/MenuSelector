@@ -4,6 +4,7 @@ using IPA.Config;
 using MenuSelector.Utilities;
 using SiraUtil.Affinity;
 using SiraUtil.Logging;
+using UnityEngine;
 using UnityEngine.PlayerLoop;
 using Zenject;
 using static MenuEnvironmentManager;
@@ -42,6 +43,41 @@ internal class MenuObjectManager : IInitializable, IAffinity
     public IEnumerable<MenuEnvironmentObjects> MenuEnvironmentObjects => menuEnvironmentManager._data;
     public IEnumerable<string> MenuEnvironmentNames => menuEnvironmentManager._data.Select(x => x.wrapper.name);
 
+    [AffinityPostfix]
+    [AffinityPatch(typeof(MultiplayerLobbyAvatarPlaceManager), nameof(MultiplayerLobbyAvatarPlaceManager.Activate))]
+    public void AvatarPlaceManagerActivatePostfix(MultiplayerLobbyAvatarPlaceManager __instance)
+    {
+        avatarPlaceManager = __instance;
+        UpdateAvatarPlaceVisibility();
+    }
+
+    private MultiplayerLobbyAvatarPlaceManager? avatarPlaceManager;
+
+    private bool ShouldHideAvatarPlaces =>
+        pluginConfig.Enabled && pluginConfig.LobbyEnvironment != GetVanillaEnvironment(Lobby)?.wrapper.name;
+
+    private void UpdateAvatarPlaceVisibility()
+    {
+        if (avatarPlaceManager == null || avatarPlaceManager._allPlaces == null)
+        {
+            return;
+        }
+
+        var visible = !ShouldHideAvatarPlaces;
+        foreach (var place in avatarPlaceManager._allPlaces)
+        {
+            if (place == null)
+            {
+                continue;
+            }
+
+            foreach (var renderer in place.GetComponentsInChildren<Renderer>(true))
+            {
+                renderer.enabled = visible;
+            }
+        }
+    }
+
     public void Initialize()
     {
         if (!MenuEnvironmentNames.Contains(pluginConfig.DefaultEnvironment))
@@ -59,6 +95,8 @@ internal class MenuObjectManager : IInitializable, IAffinity
 
     public void Refresh()
     {
+        UpdateAvatarPlaceVisibility();
+
         var currentType = menuEnvironmentManager._prevMenuEnvironmentType;
         if (currentType == None)
         {
